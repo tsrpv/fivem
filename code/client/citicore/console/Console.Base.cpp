@@ -6,6 +6,14 @@
 #include <stdarg.h>
 #include <CL2LaunchMode.h>
 
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+#include <cstdlib>
+
 #include <tbb/concurrent_queue.h>
 #include <boost/algorithm/string/replace.hpp>
 
@@ -93,7 +101,10 @@ static void CfxPrintf(const std::string& str)
 		if (g_startOfLine)
 		{
 			WriteChannel(buf, g_printChannel);
-			WriteColor(buf, lastColor);
+			if (g_allowVt)
+			{
+				WriteColor(buf, lastColor);
+			}
 			g_startOfLine = false;
 		}
 
@@ -251,11 +262,25 @@ void consoleBase::UpdateActionMask(const ConsoleChannel& channel)
 
 static void PrintfTraceListener(ConsoleChannel channel, const char* out)
 {
-#ifdef _WIN32
 	static std::once_flag g_vtOnceFlag;
 
 	std::call_once(g_vtOnceFlag, []()
 	{
+		// NO_COLOR environment variable disables color output (https://no-color.org/)
+		if (std::getenv("NO_COLOR"))
+		{
+#ifdef _WIN32
+			if (IsWindows10OrGreater())
+			{
+				SetConsoleCP(65001);
+				SetConsoleOutputCP(65001);
+			}
+#endif
+			g_allowVt = false;
+			return;
+		}
+
+#ifdef _WIN32
 		{
 			HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
 
@@ -277,13 +302,14 @@ static void PrintfTraceListener(ConsoleChannel channel, const char* out)
 			}
 			else
 			{
-				g_allowVt = true;
+				// stdout is not a console (redirected to pipe/file)
+				g_allowVt = false;
 			}
 		}
-	});
 #else
-	g_allowVt = true;
+		g_allowVt = isatty(fileno(stdout)) != 0;
 #endif
+	});
 
 	std::call_once(gConsole->initConsoleFlag, []()
 	{
